@@ -2,6 +2,7 @@ const express = require('express');
 const authRoutes = require('./routes/authRoutes');
 const postRoutes = require('./routes/postRoutes');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
+const commentRoutes = require('./routes/commentRoutes');
 
 const app = express();
 
@@ -13,6 +14,8 @@ app.get('/health', (req, res) => {
 
 app.use('/auth', authRoutes);
 app.use('/posts', postRoutes);
+app.use('/comments', commentRoutes);
+
 
 app.use(notFound);
 app.use(errorHandler);
