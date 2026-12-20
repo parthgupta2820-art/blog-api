@@ -1,16 +1,18 @@
 # Blog Platform API
 
-A REST API for a blogging platform, built with Node.js, Express, and PostgreSQL. It currently supports secure user registration and reading blog posts. Login, post management, and comments are in progress.
-
-**Status:** work in progress (Week 5 of 7 complete)
+A REST API for a blogging platform, built with Node.js, Express, and PostgreSQL. Users can register, log in with a JWT, and create, edit, and delete their own posts. Anyone can read posts. Comments are in progress.
 
 ## Features
 
 - User registration with validated input
 - Passwords hashed with bcrypt (plain-text passwords are never stored)
+- Login that returns a signed JWT with an expiry time
+- Authentication middleware that protects routes
+- Authorization rules: only a post's author can edit or delete it
+- Login errors that do not reveal whether an email is registered
 - Relational schema: every post belongs to a user (foreign key with cascade delete)
 - Read endpoints that join posts with their author's username
-- Clear error responses (`400` invalid input, `404` not found, `409` duplicate username or email)
+- Clear error responses (`400`, `401`, `403`, `404`, `409`)
 - Parameterized SQL queries to prevent SQL injection
 - Configuration through environment variables
 
@@ -19,6 +21,7 @@ A REST API for a blogging platform, built with Node.js, Express, and PostgreSQL.
 - **Node.js** and **Express** for the server
 - **PostgreSQL** with the `pg` driver (connection pool)
 - **bcrypt** for password hashing
+- **jsonwebtoken** for JWT creation and verification
 - **Zod** for request validation
 - **dotenv** for environment configuration
 
@@ -32,7 +35,7 @@ A REST API for a blogging platform, built with Node.js, Express, and PostgreSQL.
 ### Setup
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/blog-api.git
+git clone https://github.com/parthgupta2820-art/blog-api.git
 cd blog-api
 npm install
 ```
@@ -43,10 +46,16 @@ Create the database:
 psql -U postgres -h localhost -c "CREATE DATABASE blog_api;"
 ```
 
-Copy the example environment file and fill in your values:
+Copy the example environment file:
 
 ```bash
 cp .env.example .env
+```
+
+Generate a random secret for signing tokens, and paste it into `.env` as `JWT_SECRET`:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
 Create the tables:
@@ -61,7 +70,7 @@ Start the server:
 npm run dev
 ```
 
-The API runs at `http://localhost:3000`.
+The API runs at `http://localhost:3000`. The server refuses to start if `JWT_SECRET` is missing.
 
 ### Environment variables
 
@@ -69,16 +78,33 @@ The API runs at `http://localhost:3000`.
 |---|---|---|
 | `PORT` | `3000` | Port the server listens on |
 | `DATABASE_URL` | `postgresql://postgres:YOUR_PASSWORD@localhost:5432/blog_api` | PostgreSQL connection string |
+| `JWT_SECRET` | a long random string | Secret used to sign and verify tokens. Keep it private |
+| `JWT_EXPIRES_IN` | `1h` | How long a token stays valid |
 
-Use the port your PostgreSQL server actually listens on. The default is `5432`, but some installers choose another one, such as `5433`. Special characters in the password must be URL-encoded (for example `@` becomes `%40`).
+Use the port your PostgreSQL server actually listens on. The default is `5432`, but some installers choose another one, such as `5433`. Special characters in the password must be URL-encoded (for example `@` becomes `%40`). Restart the server after editing `.env`.
 
 ## API
 
-| Method | Route | Description | Success code |
-|---|---|---|---|
-| POST | `/auth/register` | Register a new user | 201 |
-| GET | `/posts` | List all posts, newest first | 200 |
-| GET | `/posts/:id` | Get one post with its author | 200 |
+| Method | Route | Description | Auth required | Success code |
+|---|---|---|---|---|
+| POST | `/auth/register` | Register a new user | No | 201 |
+| POST | `/auth/login` | Log in and receive a token | No | 200 |
+| GET | `/auth/me` | Get the logged-in user | Yes | 200 |
+| GET | `/posts` | List all posts, newest first | No | 200 |
+| GET | `/posts/:id` | Get one post with its author | No | 200 |
+| POST | `/posts` | Create a post | Yes | 201 |
+| PUT | `/posts/:id` | Replace a post's title and body (author only) | Yes | 200 |
+| DELETE | `/posts/:id` | Delete a post (author only) | Yes | 204 |
+
+### Authentication
+
+Log in to get a token, then send it in the `Authorization` header on protected routes:
+
+```
+Authorization: Bearer <token>
+```
+
+Tokens expire after the time set in `JWT_EXPIRES_IN`. After that, log in again.
 
 ### Register a user
 
@@ -107,6 +133,55 @@ Validation rules:
 
 The password hash is never returned in any response.
 
+### Log in
+
+```bash
+curl -X POST http://localhost:3000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"asha@example.com","password":"supersecret1"}'
+```
+
+Response:
+
+```json
+{
+  "token": "eyJhbGciOiJIUzI1NiIs...",
+  "user": { "id": 1, "username": "asha", "email": "asha@example.com" }
+}
+```
+
+A wrong password and an unknown email return the same `401` message.
+
+### Get the current user
+
+```bash
+curl http://localhost:3000/auth/me -H "Authorization: Bearer $TOKEN"
+```
+
+### Create a post
+
+```bash
+curl -X POST http://localhost:3000/posts \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"title":"My first post","body":"Created through the API"}'
+```
+
+Response:
+
+```json
+{
+  "id": 1,
+  "user_id": 1,
+  "title": "My first post",
+  "body": "Created through the API",
+  "created_at": "2026-12-19T18:45:00.000Z",
+  "updated_at": "2026-12-19T18:45:00.000Z"
+}
+```
+
+The author is always the logged-in user, taken from the token.
+
 ### List posts
 
 ```bash
@@ -119,9 +194,10 @@ Response:
 [
   {
     "id": 1,
-    "title": "Hello",
-    "body": "My first post",
+    "title": "My first post",
+    "body": "Created through the API",
     "created_at": "2026-12-19T18:45:00.000Z",
+    "updated_at": "2026-12-19T18:45:00.000Z",
     "author_id": 1,
     "author": "asha"
   }
@@ -134,20 +210,34 @@ Response:
 curl http://localhost:3000/posts/1
 ```
 
-### Adding a test post
+### Edit a post
 
-Creating posts through the API needs login, which is the next step. Until then, insert one directly:
+`PUT` replaces the post, so both fields are required:
 
 ```bash
-psql "$(grep '^DATABASE_URL=' .env | cut -d= -f2-)" \
-  -c "INSERT INTO posts (user_id, title, body) VALUES (1, 'Hello', 'My first post');"
+curl -X PUT http://localhost:3000/posts/1 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"title":"Edited title","body":"Edited body"}'
 ```
+
+Only the author can edit. Anyone else gets `403`.
+
+### Delete a post
+
+```bash
+curl -i -X DELETE http://localhost:3000/posts/1 -H "Authorization: Bearer $TOKEN"
+```
+
+Returns `204 No Content`. Only the author can delete.
 
 ### Error responses
 
 | Code | Meaning |
 |---|---|
 | 400 | Invalid input (validation failed, or a non-numeric post id) |
+| 401 | Missing, invalid, or expired token, or wrong login credentials |
+| 403 | Logged in, but not allowed (editing or deleting someone else's post) |
 | 404 | Post not found |
 | 409 | Username or email is already in use |
 | 500 | Unexpected server error |
@@ -179,7 +269,7 @@ CREATE INDEX IF NOT EXISTS idx_posts_user_id ON posts (user_id);
 
 ```
 blog-api/
-├── index.js        # Express app, routes, error handler
+├── index.js        # Express app, routes, auth middleware, error handler
 ├── db.js           # PostgreSQL connection pool
 ├── schema.sql      # Table definitions
 ├── .env.example    # Template for environment variables
@@ -195,6 +285,11 @@ blog-api/
 - Joining tables to return a post together with its author
 - Handling unique-constraint errors (Postgres code `23505`) and returning `409`
 - Validating input with Zod, including trimming and lowercasing
+- How JWTs work: a signed (not encrypted) token that the server verifies without storing sessions
+- Writing Express middleware that verifies a token and attaches the user to the request
+- The difference between authentication (`401`) and authorization (`403`)
+- Taking the author from the verified token instead of the request body, so users cannot post as someone else
+- Keeping login errors generic so attackers cannot discover which emails exist
 - Debugging configuration problems: environment variable names are case-sensitive, and the server may listen on a non-default port
 
 ## Roadmap
@@ -202,9 +297,9 @@ blog-api/
 - [x] PostgreSQL setup and `users` / `posts` tables
 - [x] User registration with hashed passwords
 - [x] Read-only post endpoints
-- [ ] Login with JWT
-- [ ] Auth middleware to protect routes
-- [ ] Create, edit, and delete posts (only the author can change them)
+- [x] Login with JWT
+- [x] Auth middleware to protect routes
+- [x] Create, edit, and delete posts (only the author can change them)
 - [ ] Comments on posts
 - [ ] Refactor into routes, controllers, and services
 - [ ] Automated tests
